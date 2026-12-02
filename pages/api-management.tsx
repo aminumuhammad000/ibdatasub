@@ -115,7 +115,7 @@ const ApiManagement: React.FC = () => {
     };
 
     const users = usersData?.data || [];
-    const plans = plansData?.data?.plans || [];
+    const plans = plansData?.plans || plansData?.data?.plans || (Array.isArray(plansData?.data) ? plansData.data : []);
 
     return (
         <Layout>

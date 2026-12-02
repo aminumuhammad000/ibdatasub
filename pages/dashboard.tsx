@@ -15,10 +15,12 @@ const Dashboard: React.FC = () => {
     queryFn: () => getTransactions({ page: 1, limit: 5 }).then((res) => res.data),
   });
 
+  const statsPayload = statsData?.data?.data ?? statsData?.data ?? statsData ?? {};
+
   const stats = [
     {
       label: 'Total Users',
-      value: statsData?.data?.data?.totalUsers || 0,
+      value: statsPayload.totalUsers || 0,
       icon: (
         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.856-1.487M15 10a3 3 0 11-6 0 3 3 0 016 0zM6 20a9 9 0 0118 0v-2a9 9 0 00-18 0v2z" />
@@ -30,7 +32,7 @@ const Dashboard: React.FC = () => {
     },
     {
       label: 'Active Users',
-      value: statsData?.data?.data?.activeUsers || 0,
+      value: statsPayload.activeUsers || 0,
       icon: (
         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -42,7 +44,7 @@ const Dashboard: React.FC = () => {
     },
     {
       label: 'Total Transactions',
-      value: statsData?.data?.data?.totalTransactions || 0,
+      value: statsPayload.totalTransactions || 0,
       icon: (
         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -54,7 +56,7 @@ const Dashboard: React.FC = () => {
     },
     {
       label: 'Success Transactions',
-      value: statsData?.data?.data?.successfulTransactions || 0,
+      value: statsPayload.successfulTransactions || 0,
       icon: (
         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -66,7 +68,7 @@ const Dashboard: React.FC = () => {
     },
     {
       label: 'Total Data Sales',
-      value: statsData?.data?.data?.totalDataSales || 0,
+      value: statsPayload.totalDataSales || 0,
       icon: (
         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
@@ -79,7 +81,7 @@ const Dashboard: React.FC = () => {
     },
     {
       label: 'Total Airtime Sales',
-      value: statsData?.data?.data?.totalAirtimeSales || 0,
+      value: statsPayload.totalAirtimeSales || 0,
       icon: (
         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
@@ -187,7 +189,7 @@ const Dashboard: React.FC = () => {
                               </div>
                               <div>
                                 <p className="font-medium text-slate-900 text-sm">{tx.description || 'Transaction'}</p>
-                                <p className="text-xs text-slate-500">{tx.reference}</p>
+                                <p className="text-xs text-slate-500">{tx.reference || tx.reference_number}</p>
                               </div>
                             </div>
                           </td>

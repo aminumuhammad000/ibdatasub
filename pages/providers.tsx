@@ -36,7 +36,7 @@ const Providers: React.FC = () => {
 
   const { data, status, isLoading } = useQuery({
     queryKey: ['providers', filters.active],
-    queryFn: () => getProviders(filters.active === '' ? undefined : { active: filters.active === 'true' }).then((r: any) => r.data?.data),
+    queryFn: () => getProviders(filters.active === '' ? undefined : { active: filters.active === 'true' }).then((r: any) => r.data),
   });
   const providers = data?.providers || [];
 
@@ -103,7 +103,7 @@ const Providers: React.FC = () => {
     setEnvLoading(true);
     try {
       const res: any = await getProviderEnv(p._id);
-      setEnvMap(res.data?.data?.env || {});
+      setEnvMap(res.data?.env || res.data?.data?.env || {});
     } catch (e: any) {
       setEnvMap({});
     } finally {
@@ -134,7 +134,7 @@ const Providers: React.FC = () => {
     setTestLoading(true);
     try {
       const res: any = await testProviderConnection(p.code);
-      setTestResults(res.data?.data?.test || {});
+      setTestResults(res.data?.test || res.data?.data?.test || res.data || {});
     } catch (e: any) {
       setTestResults({ error: e.response?.data?.message || e.message || 'Failed to test connection' });
     } finally {
@@ -162,7 +162,7 @@ const Providers: React.FC = () => {
       });
       setTestResults({
         purchaseStatus: 'success',
-        result: res.data?.data?.result
+        result: res.data?.result || res.data?.data?.result || res.data
       });
     } catch (e: any) {
       setTestResults({

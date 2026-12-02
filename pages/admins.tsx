@@ -2,7 +2,7 @@ import { withAuth } from '../components/withAuth';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, Shield, User, UserPlus } from 'lucide-react';
 import React, { useState } from 'react';
-import { createAdmin, getRoles } from '../api/adminApi';
+import { createAdmin, getAdmins, getRoles } from '../api/adminApi';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
 import { useAuthContext } from '../hooks/AuthContext';
@@ -26,6 +26,13 @@ const AdminManagement: React.FC = () => {
     queryKey: ['admin-roles'],
     queryFn: () => getRoles().then((res: any) => res.data),
   });
+
+  // Fetch Admins
+  const { data: adminsData, isLoading: adminsLoading } = useQuery({
+    queryKey: ['admins'],
+    queryFn: () => getAdmins().then((res: any) => res.data),
+  });
+  const adminsList = Array.isArray(adminsData) ? adminsData : (adminsData?.data || []);
 
   // Create Admin Mutation
   const createMutation = useMutation({
@@ -167,10 +174,53 @@ const AdminManagement: React.FC = () => {
               </div>
             )}
 
-            {/* Note: List of admins can be added here later if needed */}
-            <div className="bg-white rounded-xl shadow-sm p-8 text-center text-slate-500">
-              <User className="w-12 h-12 mx-auto mb-3 text-slate-300" />
-              <p>Admin list view coming soon...</p>
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+              <div className="p-6 border-b border-slate-100">
+                <h2 className="text-lg font-bold text-slate-900">Admin Users</h2>
+              </div>
+              {adminsLoading ? (
+                <div className="p-8 text-center text-slate-500">Loading admins...</div>
+              ) : adminsList.length === 0 ? (
+                <div className="p-8 text-center text-slate-500">
+                  <User className="w-12 h-12 mx-auto mb-3 text-slate-300" />
+                  <p>No admin users found.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500 font-semibold">
+                      <tr>
+                        <th className="px-6 py-4">Name</th>
+                        <th className="px-6 py-4">Email</th>
+                        <th className="px-6 py-4">Role</th>
+                        <th className="px-6 py-4">Status</th>
+                        <th className="px-6 py-4">Created</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {adminsList.map((adm: any) => (
+                        <tr key={adm.id || adm._id} className="hover:bg-slate-50">
+                          <td className="px-6 py-4 font-medium text-slate-900">{adm.first_name} {adm.last_name}</td>
+                          <td className="px-6 py-4 text-slate-600">{adm.email}</td>
+                          <td className="px-6 py-4">
+                            <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 capitalize">
+                              {adm.role}
+                            </span>
+                          </td>
+                          <td className="px-6 py-4">
+                            <span className={`px-2.5 py-1 rounded-full text-xs font-medium capitalize ${adm.status === 'active' ? 'bg-green-100 text-green-800' : 'bg-slate-100 text-slate-700'}`}>
+                              {adm.status}
+                            </span>
+                          </td>
+                          <td className="px-6 py-4 text-sm text-slate-500">
+                            {adm.created_at ? new Date(adm.created_at).toLocaleDateString() : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         </main>

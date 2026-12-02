@@ -1,34 +1,6 @@
 import { supabase } from './supabaseClient';
+import { createAdminService, formatResponse, type AdminService } from './adminService';
 
-// Helper to ensure response works with both Axios-style (.data.data / .data) and direct Supabase-style returns
-function formatResponse(payload: any): any {
-  if (Array.isArray(payload)) {
-    const wrapped: any = [...payload];
-    wrapped.data = payload;
-    wrapped.success = true;
-    return wrapped;
-  }
-  return {
-    ...payload,
-    data: payload,
-    success: true,
-  };
-}
-
-// Helper to normalize items so they have both id and _id
-function normalizeItem<T extends Record<string, any>>(item: T): T & { _id: any } {
-  if (!item) return item as any;
-  return {
-    ...item,
-    _id: item.id || item._id,
-  };
-}
-
-function normalizeList<T extends Record<string, any>>(list: T[]): (T & { _id: any })[] {
-  return (list || []).map(normalizeItem);
-}
-
-// ===================== AUTH =====================
 function storeAdminSession(user: any, token: string) {
   if (typeof window !== 'undefined') {
     localStorage.setItem('current_admin_user', JSON.stringify(user));
@@ -36,6 +8,51 @@ function storeAdminSession(user: any, token: string) {
   }
 }
 
+async function getAdminAuthToken(): Promise<string> {
+  if (typeof window === 'undefined') return '';
+  const stored = localStorage.getItem('admin_token');
+  if (stored) return stored;
+  try {
+    const { data } = await supabase.auth.getSession();
+    const accessToken = data?.session?.access_token || '';
+    if (accessToken) {
+      localStorage.setItem('admin_token', accessToken);
+    }
+    return accessToken;
+  } catch {
+    return '';
+  }
+}
+
+async function callAdminRpc<K extends keyof AdminService>(
+  action: K,
+  ...args: Parameters<AdminService[K]>
+): Promise<Awaited<ReturnType<AdminService[K]>>> {
+  if (typeof window === 'undefined') {
+    const fallbackService = createAdminService(supabase);
+    const fn = fallbackService[action] as (...a: any[]) => Promise<any>;
+    return fn.apply(fallbackService, args);
+  }
+
+  const token = await getAdminAuthToken();
+  const resp = await fetch('/api/admin/rpc', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ action, args }),
+  });
+
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok || !json?.success) {
+    throw new Error(json?.message || `Admin request failed (${resp.status})`);
+  }
+
+  return Array.isArray(json.result) ? formatResponse(json.result) : json.result;
+}
+
+// ===================== AUTH =====================
 export const login = async (data: { email: string; password: string }) => {
   const email = data.email.trim();
   const password = data.password;
@@ -137,678 +154,163 @@ export const loginAdmin = async (email: string, password: string) => {
 };
 
 export const logoutAdmin = async () => {
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem('current_admin_user');
+    localStorage.removeItem('admin_token');
+  }
   const { error } = await supabase.auth.signOut();
   if (error) throw error;
 };
 
 // ===================== DASHBOARD =====================
-export const getDashboardStats = async () => {
-  const [usersRes, txRes, walletsRes, dataTxRes, airtimeTxRes] = await Promise.all([
-    supabase.from('users').select('id, status, created_at', { count: 'exact' }),
-    supabase.from('transactions').select('id, amount, status, type, created_at', { count: 'exact' }),
-    supabase.from('wallets').select('balance'),
-    supabase.from('transactions').select('amount').eq('status', 'successful').ilike('type', '%data%'),
-    supabase.from('transactions').select('amount').eq('status', 'successful').ilike('type', '%airtime%'),
-  ]);
-
-  const totalUsers = usersRes.count ?? 0;
-  const activeUsers = usersRes.data?.filter((u: any) => u.status === 'active').length ?? 0;
-  const totalTransactions = txRes.count ?? 0;
-  const successfulTransactions = txRes.data?.filter((t: any) => t.status === 'successful').length ?? 0;
-  const totalRevenue = txRes.data?.filter((t: any) => t.status === 'successful').reduce((s: number, t: any) => s + Number(t.amount || 0), 0) ?? 0;
-  const totalWalletBalance = walletsRes.data?.reduce((s: number, w: any) => s + Number(w.balance || 0), 0) ?? 0;
-  const totalDataSales = dataTxRes.data?.reduce((s: number, t: any) => s + Number(t.amount || 0), 0) ?? 0;
-  const totalAirtimeSales = airtimeTxRes.data?.reduce((s: number, t: any) => s + Number(t.amount || 0), 0) ?? 0;
-
-  const stats = {
-    totalUsers,
-    activeUsers,
-    totalTransactions,
-    successfulTransactions,
-    totalRevenue,
-    totalWalletBalance,
-    totalDataSales,
-    totalAirtimeSales,
-  };
-
-  return formatResponse(stats);
-};
+export const getDashboardStats = () => callAdminRpc('getDashboardStats');
 
 // ===================== USERS =====================
-export const getUsers = async (params?: { page?: number; limit?: number; search?: string; status?: string; kyc_status?: string }) => {
-  const page = params?.page ?? 1;
-  const limit = params?.limit ?? 20;
-  const from = (page - 1) * limit;
+export const getUsers = (params?: { page?: number; limit?: number; search?: string; status?: string; kyc_status?: string }) =>
+  callAdminRpc('getUsers', params);
 
-  let query = supabase.from('users').select(`
-    id, email, first_name, last_name, phone_number, status, kyc_status, referral_code, api_key, api_key_enabled, created_at, updated_at,
-    wallets(balance)
-  `, { count: 'exact' }).range(from, from + limit - 1).order('created_at', { ascending: false });
+export const getUser = (id: string) => callAdminRpc('getUser', id);
 
-  if (params?.status) query = query.eq('status', params.status);
-  if (params?.kyc_status) query = query.eq('kyc_status', params.kyc_status);
-  if (params?.search) {
-    query = query.or(`email.ilike.%${params.search}%,first_name.ilike.%${params.search}%,last_name.ilike.%${params.search}%,phone_number.ilike.%${params.search}%`);
-  }
+export const updateUser = (id: string, updates: any) => callAdminRpc('updateUser', id, updates);
 
-  const { data, error, count } = await query;
-  if (error) throw error;
+export const updateUserStatus = (id: string, status: string) => callAdminRpc('updateUserStatus', id, status);
 
-  const total = count ?? 0;
-  const normalized = normalizeList(data || []).map((u: any) => ({
-    ...u,
-    wallet: Array.isArray(u.wallets) ? u.wallets[0] : u.wallets,
-  }));
+export const deleteUser = (id: string) => callAdminRpc('deleteUser', id);
 
-  return formatResponse({
-    data: normalized,
-    users: normalized,
-    pagination: {
-      page,
-      limit,
-      total,
-      pages: Math.ceil(total / limit) || 1,
-    },
-    total,
-  });
-};
+export const generateApiKey = (id: string) => callAdminRpc('generateApiKey', id);
 
-export const getUser = async (id: string) => {
-  const { data, error } = await supabase.from('users').select(`
-    *, wallets(*)
-  `).eq('id', id).single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
-
-export const updateUser = async (id: string, updates: any) => {
-  const cleanUpdates = { ...updates };
-  delete cleanUpdates._id;
-  delete cleanUpdates.id;
-  delete cleanUpdates.wallets;
-  delete cleanUpdates.wallet;
-
-  const { data, error } = await supabase.from('users').update(cleanUpdates).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
-
-export const updateUserStatus = async (id: string, status: string) => {
-  const { data, error } = await supabase.from('users').update({ status }).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
-
-export const deleteUser = async (id: string) => {
-  const { error } = await supabase.from('users').delete().eq('id', id);
-  if (error) throw error;
-  return formatResponse({ success: true });
-};
-
-export const generateApiKey = async (id: string) => {
-  const apiKey = `ib_${Math.random().toString(36).substring(2)}${Date.now().toString(36)}`;
-  const { data, error } = await supabase.from('users').update({
-    api_key: apiKey,
-    api_key_enabled: true,
-  }).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse({ apiKey, user: normalizeItem(data) });
-};
-
-export const revokeApiKey = async (id: string) => {
-  const { data, error } = await supabase.from('users').update({
-    api_key: null,
-    api_key_enabled: false,
-  }).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse({ success: true, user: normalizeItem(data) });
-};
+export const revokeApiKey = (id: string) => callAdminRpc('revokeApiKey', id);
 
 // ===================== TRANSACTIONS =====================
-export const getTransactions = async (params?: { page?: number; limit?: number; status?: string; type?: string; search?: string }) => {
-  const page = params?.page ?? 1;
-  const limit = params?.limit ?? 20;
-  const from = (page - 1) * limit;
+export const getTransactions = (params?: { page?: number; limit?: number; status?: string; type?: string; search?: string }) =>
+  callAdminRpc('getTransactions', params);
 
-  let query = supabase.from('transactions').select(`
-    *, users(first_name, last_name, email, phone_number)
-  `, { count: 'exact' }).range(from, from + limit - 1).order('created_at', { ascending: false });
-
-  if (params?.status) query = query.eq('status', params.status);
-  if (params?.type) query = query.eq('type', params.type);
-  if (params?.search) {
-    query = query.or(`reference_number.ilike.%${params.search}%,description.ilike.%${params.search}%,destination_account.ilike.%${params.search}%`);
-  }
-
-  const { data, error, count } = await query;
-  if (error) throw error;
-
-  const total = count ?? 0;
-  const normalized = normalizeList(data || []).map((t: any) => ({
-    ...t,
-    user: t.users || { first_name: 'Unknown', last_name: '', email: 'N/A' },
-  }));
-
-  return formatResponse({
-    data: normalized,
-    transactions: normalized,
-    pagination: {
-      page,
-      limit,
-      total,
-      pages: Math.ceil(total / limit) || 1,
-    },
-    total,
-  });
-};
-
-export const getTransactionById = async (id: string) => {
-  const { data, error } = await supabase.from('transactions').select('*, users(*)').eq('id', id).single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const getTransactionById = (id: string) => callAdminRpc('getTransactionById', id);
 
 // ===================== PRICING PLANS =====================
-export const getPricingPlans = async (params?: { page?: number; limit?: number; providerId?: number; type?: string; active?: boolean }) => {
-  const page = params?.page ?? 1;
-  const limit = params?.limit ?? 50;
-  const from = (page - 1) * limit;
+export const getPricingPlans = (params?: { page?: number; limit?: number; providerId?: number; type?: string; active?: boolean }) =>
+  callAdminRpc('getPricingPlans', params);
 
-  let query = supabase.from('pricing_plans').select('*', { count: 'exact' }).range(from, from + limit - 1).order('created_at', { ascending: false });
+export const getPricingPlanById = (id: string) => callAdminRpc('getPricingPlanById', id);
 
-  if (params?.providerId) query = query.eq('provider_id', params.providerId);
-  if (params?.type) query = query.eq('type', params.type);
-  if (params?.active !== undefined) query = query.eq('active', params.active);
+export const getPlansByProvider = (providerId: number, type?: string) => callAdminRpc('getPlansByProvider', providerId, type);
 
-  const { data, error, count } = await query;
-  if (error) throw error;
+export const createPricingPlan = (plan: any) => callAdminRpc('createPricingPlan', plan);
 
-  const total = count ?? 0;
-  const normalized = normalizeList(data || []);
+export const updatePricingPlan = (id: string, updates: any) => callAdminRpc('updatePricingPlan', id, updates);
 
-  return formatResponse({
-    plans: normalized,
-    data: normalized,
-    total,
-    pagination: {
-      page,
-      limit,
-      total,
-      pages: Math.ceil(total / limit) || 1,
-    },
-  });
-};
+export const deletePricingPlan = (id: string) => callAdminRpc('deletePricingPlan', id);
 
-export const getPricingPlanById = async (id: string) => {
-  const { data, error } = await supabase.from('pricing_plans').select('*').eq('id', id).single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const bulkImportPricingPlans = (plans: any[]) => callAdminRpc('bulkImportPricingPlans', plans);
 
-export const getPlansByProvider = async (providerId: number, type?: string) => {
-  let query = supabase.from('pricing_plans').select('*').eq('provider_id', providerId);
-  if (type) query = query.eq('type', type);
-  const { data, error } = await query;
-  if (error) throw error;
-  return formatResponse(normalizeList(data || []));
-};
+export const getAdminPlans = () => callAdminRpc('getAdminPlans');
 
-export const createPricingPlan = async (plan: any) => {
-  const cleanPlan = { ...plan };
-  delete cleanPlan._id;
-  delete cleanPlan.id;
-
-  const { data, error } = await supabase.from('pricing_plans').insert(cleanPlan).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
-
-export const updatePricingPlan = async (id: string, updates: any) => {
-  const cleanUpdates = { ...updates };
-  delete cleanUpdates._id;
-  delete cleanUpdates.id;
-
-  const { data, error } = await supabase.from('pricing_plans').update(cleanUpdates).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
-
-export const deletePricingPlan = async (id: string) => {
-  const { error } = await supabase.from('pricing_plans').delete().eq('id', id);
-  if (error) throw error;
-  return formatResponse({ success: true });
-};
-
-export const bulkImportPricingPlans = async (plans: any[]) => {
-  const cleanPlans = plans.map(p => {
-    const cp = { ...p };
-    delete cp._id;
-    delete cp.id;
-    return cp;
-  });
-  const { data, error } = await supabase.from('pricing_plans').insert(cleanPlans).select();
-  if (error) throw error;
-  return formatResponse(normalizeList(data || []));
-};
-
-export const getAdminPlans = async () => {
-  const { data, error } = await supabase.from('pricing_plans').select('*').order('provider_id', { ascending: true });
-  if (error) throw error;
-  return formatResponse(normalizeList(data || []));
-};
-
-export const updatePlanDeveloperPrice = async (id: string, developer_price: number) => {
-  const { data, error } = await supabase.from('pricing_plans').update({ developer_price }).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const updatePlanDeveloperPrice = (id: string, developer_price: number) =>
+  callAdminRpc('updatePlanDeveloperPrice', id, developer_price);
 
 // ===================== PROVIDERS =====================
-export const getProviders = async (params?: { active?: boolean }) => {
-  let query = supabase.from('providers').select('*').order('priority', { ascending: true });
-  if (params?.active !== undefined) query = query.eq('active', params.active);
+export const getProviders = (params?: { active?: boolean }) => callAdminRpc('getProviders', params);
 
-  const { data, error } = await query;
-  if (error) throw error;
+export const getProviderById = (id: string) => callAdminRpc('getProviderById', id);
 
-  const normalized = normalizeList(data || []);
-  return formatResponse({
-    providers: normalized,
-    data: normalized,
-  });
-};
+export const createProvider = (provider: any) => callAdminRpc('createProvider', provider);
 
-export const getProviderById = async (id: string) => {
-  const { data, error } = await supabase.from('providers').select('*').eq('id', id).single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const updateProvider = (id: string, updates: any) => callAdminRpc('updateProvider', id, updates);
 
-export const createProvider = async (provider: any) => {
-  const cleanProvider = { ...provider };
-  delete cleanProvider._id;
-  delete cleanProvider.id;
+export const deleteProvider = (id: string) => callAdminRpc('deleteProvider', id);
 
-  const { data, error } = await supabase.from('providers').insert(cleanProvider).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const getProviderEnv = (id: string) => callAdminRpc('getProviderEnv', id);
 
-export const updateProvider = async (id: string, updates: any) => {
-  const cleanUpdates = { ...updates };
-  delete cleanUpdates._id;
-  delete cleanUpdates.id;
+export const updateProviderEnv = (id: string, env: Record<string, string>) => callAdminRpc('updateProviderEnv', id, env);
 
-  const { data, error } = await supabase.from('providers').update(cleanUpdates).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const testProviderConnection = (code: string) => callAdminRpc('testProviderConnection', code);
 
-export const deleteProvider = async (id: string) => {
-  const { error } = await supabase.from('providers').delete().eq('id', id);
-  if (error) throw error;
-  return formatResponse({ success: true });
-};
+export const testProviderPurchase = (code: string, data: { service: string; payload: any }) =>
+  callAdminRpc('testProviderPurchase', code, data);
 
-export const getProviderEnv = async (id: string) => {
-  const { data, error } = await supabase.from('providers').select('metadata').eq('id', id).single();
-  if (error) throw error;
-  return formatResponse({ env: data?.metadata?.env || {} });
-};
+export const getProviderData = (code: string, type: 'balance' | 'networks' | 'plans') =>
+  callAdminRpc('getProviderData', code, type);
 
-export const updateProviderEnv = async (id: string, env: Record<string, string>) => {
-  const { data: existing } = await supabase.from('providers').select('metadata').eq('id', id).single();
-  const metadata = { ...(existing?.metadata || {}), env };
-  const { data, error } = await supabase.from('providers').update({ metadata }).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
-
-export const testProviderConnection = async (code: string) => {
-  return formatResponse({
-    success: true,
-    message: `Provider ${code} connection test succeeded`,
-    status: 'connected',
-  });
-};
-
-export const testProviderPurchase = async (code: string, data: { service: string; payload: any }) => {
-  return formatResponse({
-    success: true,
-    message: `Test purchase simulation for ${code} completed`,
-    data,
-  });
-};
-
-export const getProviderData = async (_code: string, _type: 'balance' | 'networks' | 'plans') => {
-  return formatResponse({
-    balance: 50000,
-    currency: 'NGN',
-    status: 'active',
-  });
-};
-
-export const getProviderBalances = async () => {
-  const { data, error } = await supabase.from('providers').select('id, name, code, active');
-  if (error) throw error;
-
-  const providers = (data || []).map((p: any) => ({
-    id: p.id,
-    _id: p.id,
-    code: p.code,
-    name: p.name,
-    balance: 75000,
-    currency: 'NGN',
-    status: p.active ? 'active' : 'inactive',
-  }));
-
-  const total = providers.reduce((acc: number, p: any) => acc + (p.balance || 0), 0);
-
-  return formatResponse({
-    providers,
-    total,
-    data: { providers, total },
-  });
-};
+export const getProviderBalances = () => callAdminRpc('getProviderBalances');
 
 // ===================== FUNDING ACCOUNTS =====================
-export const getFundingInfo = async () => {
-  const { data, error } = await supabase.from('funding_accounts').select('*').eq('active', true);
-  if (error) throw error;
-  return formatResponse({ accounts: normalizeList(data || []) });
-};
+export const getFundingInfo = () => callAdminRpc('getFundingInfo');
 
-export const getFundingAccounts = async () => {
-  const { data, error } = await supabase.from('funding_accounts').select('*').order('created_at', { ascending: false });
-  if (error) throw error;
-  const accounts = normalizeList(data || []);
-  return formatResponse({
-    accounts,
-    data: accounts,
-  });
-};
+export const getFundingAccounts = () => callAdminRpc('getFundingAccounts');
 
-export const createFundingAccount = async (account: { bankName?: string; bank_name?: string; accountName?: string; account_name?: string; accountNumber?: string; account_number?: string; instructions?: string; active?: boolean }) => {
-  const payload = {
-    bank_name: account.bank_name || account.bankName,
-    account_name: account.account_name || account.accountName,
-    account_number: account.account_number || account.accountNumber,
-    instructions: account.instructions,
-    active: account.active ?? true,
-  };
-  const { data, error } = await supabase.from('funding_accounts').insert(payload).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const createFundingAccount = (account: { bankName?: string; bank_name?: string; accountName?: string; account_name?: string; accountNumber?: string; account_number?: string; instructions?: string; active?: boolean }) =>
+  callAdminRpc('createFundingAccount', account);
 
-export const updateFundingAccount = async (id: string, updates: any) => {
-  const payload: any = {};
-  if (updates.bankName || updates.bank_name) payload.bank_name = updates.bank_name || updates.bankName;
-  if (updates.accountName || updates.account_name) payload.account_name = updates.account_name || updates.accountName;
-  if (updates.accountNumber || updates.account_number) payload.account_number = updates.account_number || updates.accountNumber;
-  if (updates.instructions !== undefined) payload.instructions = updates.instructions;
-  if (updates.active !== undefined) payload.active = updates.active;
+export const updateFundingAccount = (id: string, updates: any) => callAdminRpc('updateFundingAccount', id, updates);
 
-  const { data, error } = await supabase.from('funding_accounts').update(payload).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
-
-export const deleteFundingAccount = async (id: string) => {
-  const { error } = await supabase.from('funding_accounts').delete().eq('id', id);
-  if (error) throw error;
-  return formatResponse({ success: true });
-};
+export const deleteFundingAccount = (id: string) => callAdminRpc('deleteFundingAccount', id);
 
 // ===================== AUDIT LOGS =====================
-export const getAuditLogs = async (params?: { page?: number; limit?: number }) => {
-  const page = params?.page ?? 1;
-  const limit = params?.limit ?? 20;
-  const from = (page - 1) * limit;
+export const getAuditLogs = (params?: { page?: number; limit?: number }) => callAdminRpc('getAuditLogs', params);
 
-  const { data, error, count } = await supabase.from('audit_logs').select('*', { count: 'exact' }).range(from, from + limit - 1).order('timestamp', { ascending: false });
-  if (error) throw error;
-
-  const total = count ?? 0;
-  const normalized = normalizeList(data || []);
-
-  return formatResponse({
-    data: normalized,
-    pagination: {
-      page,
-      limit,
-      total,
-      pages: Math.ceil(total / limit) || 1,
-    },
-    total,
-  });
-};
-
-export const deleteAuditLog = async (id: string) => {
-  const { error } = await supabase.from('audit_logs').delete().eq('id', id);
-  if (error) throw error;
-  return formatResponse({ success: true });
-};
+export const deleteAuditLog = (id: string) => callAdminRpc('deleteAuditLog', id);
 
 // ===================== NOTIFICATIONS & BROADCASTS =====================
-export const getNotifications = async () => {
-  const { data, error } = await supabase.from('notifications').select('*').order('created_at', { ascending: false });
-  if (error) throw error;
-  return formatResponse(normalizeList(data || []));
-};
+export const getNotifications = () => callAdminRpc('getNotifications');
 
-export const getBroadcasts = async () => {
-  const { data, error } = await supabase.from('broadcasts').select('*').order('created_at', { ascending: false });
-  if (error) throw error;
-  return formatResponse(normalizeList(data || []));
-};
+export const getBroadcasts = () => callAdminRpc('getBroadcasts');
 
-export const sendBroadcast = async (broadcast: { title: string; message: string; type: string; action_link?: string }) => {
-  const { data, error } = await supabase.from('broadcasts').insert(broadcast).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const sendBroadcast = (broadcast: { title: string; message: string; type: string; action_link?: string }) =>
+  callAdminRpc('sendBroadcast', broadcast);
 
-export const createBroadcast = async (broadcast: any) => sendBroadcast(broadcast);
+export const createBroadcast = (broadcast: any) => callAdminRpc('createBroadcast', broadcast);
 
-export const updateBroadcast = async (id: string, updates: any) => {
-  const { data, error } = await supabase.from('broadcasts').update(updates).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const updateBroadcast = (id: string, updates: any) => callAdminRpc('updateBroadcast', id, updates);
 
-export const deleteBroadcast = async (id: string) => {
-  const { error } = await supabase.from('broadcasts').delete().eq('id', id);
-  if (error) throw error;
-  return formatResponse({ success: true });
-};
+export const deleteBroadcast = (id: string) => callAdminRpc('deleteBroadcast', id);
 
-export const sendEmail = async (_data: { subject: string; message: string; recipients: string[] }) => {
-  return formatResponse({ success: true, message: 'Email queued successfully' });
-};
+export const sendEmail = (data: { subject: string; message: string; recipients: string[] }) => callAdminRpc('sendEmail', data);
 
 // ===================== WALLET CREDIT =====================
-export const creditUserWallet = async (userId: string, amount: number, description: string) => {
-  // 1. Get current wallet balance
-  const { data: wallet, error: walletError } = await supabase.from('wallets').select('id, balance').eq('user_id', userId).single();
-  if (walletError && walletError.code !== 'PGRST116') throw walletError;
-
-  let walletId = wallet?.id;
-  const currentBalance = Number(wallet?.balance || 0);
-  const newBalance = currentBalance + Number(amount);
-
-  if (!walletId) {
-    const { data: newWallet, error: createError } = await supabase.from('wallets').insert({
-      user_id: userId,
-      balance: newBalance,
-    }).select().single();
-    if (createError) throw createError;
-    walletId = newWallet.id;
-  } else {
-    const { error: updateError } = await supabase.from('wallets').update({ balance: newBalance }).eq('id', walletId);
-    if (updateError) throw updateError;
-  }
-
-  // 2. Record transaction
-  const ref = `WC-${Date.now()}`;
-  await supabase.from('transactions').insert({
-    user_id: userId,
-    wallet_id: walletId,
-    type: 'wallet_credit',
-    amount,
-    fee: 0,
-    total_charged: amount,
-    status: 'successful',
-    reference_number: ref,
-    description: description || 'Admin Wallet Credit',
-    payment_method: 'admin_credit',
-  });
-
-  return formatResponse({ success: true, newBalance, reference: ref });
-};
+export const creditUserWallet = (userId: string, amount: number, description: string) =>
+  callAdminRpc('creditUserWallet', userId, amount, description);
 
 // ===================== AIRTIME TO CASH =====================
-export const getA2CRequests = async (params?: { page?: number; limit?: number; status?: string }) => {
-  const page = params?.page ?? 1;
-  const limit = params?.limit ?? 50;
-  const from = (page - 1) * limit;
-
-  let query = supabase.from('airtime_to_cash_requests').select(`
-    *, users(first_name, last_name, email, phone_number)
-  `, { count: 'exact' }).range(from, from + limit - 1).order('created_at', { ascending: false });
-
-  if (params?.status) query = query.eq('status', params.status);
-
-  const { data, error, count } = await query;
-  if (error) throw error;
-
-  const normalized = normalizeList(data || []).map((r: any) => ({
-    ...r,
-    user: r.users || { first_name: 'Unknown', last_name: '', email: 'N/A' },
-  }));
-
-  return formatResponse(normalized);
-};
+export const getA2CRequests = (params?: { page?: number; limit?: number; status?: string }) =>
+  callAdminRpc('getA2CRequests', params);
 
 export const getAirtimeToCashRequests = getA2CRequests;
 
-export const updateA2CRequest = async (id: string, updates: { status: string; admin_note?: string }) => {
-  const { data, error } = await supabase.from('airtime_to_cash_requests').update(updates).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const updateA2CRequest = (id: string, updates: { status: string; admin_note?: string }) =>
+  callAdminRpc('updateA2CRequest', id, updates);
 
-export const updateAirtimeToCashStatus = async (id: string, status: string, admin_note?: string) => {
-  return updateA2CRequest(id, { status, admin_note });
-};
+export const updateAirtimeToCashStatus = (id: string, status: string, admin_note?: string) =>
+  updateA2CRequest(id, { status, admin_note });
 
-export const getA2CSettings = async () => {
-  const { data, error } = await supabase.from('airtime_to_cash_settings').select('*');
-  if (error) throw error;
-  return formatResponse(normalizeList(data || []));
-};
+export const getA2CSettings = () => callAdminRpc('getA2CSettings');
 
 export const getAirtimeToCashSettings = getA2CSettings;
 
-export const createA2CSetting = async (setting: any) => {
-  const clean = { ...setting };
-  delete clean._id;
-  delete clean.id;
+export const createA2CSetting = (setting: any) => callAdminRpc('createA2CSetting', setting);
 
-  const { data, error } = await supabase.from('airtime_to_cash_settings').insert(clean).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
-
-export const updateA2CSetting = async (id: string, updates: any) => {
-  const clean = { ...updates };
-  delete clean._id;
-  delete clean.id;
-
-  const { data, error } = await supabase.from('airtime_to_cash_settings').update(clean).eq('id', id).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const updateA2CSetting = (id: string, updates: any) => callAdminRpc('updateA2CSetting', id, updates);
 
 export const updateAirtimeToCashSettings = updateA2CSetting;
 
 // ===================== REFERRALS =====================
-export const getReferralSettings = async () => {
-  const { data, error } = await supabase.from('referral_settings').select('*').maybeSingle();
-  if (error) throw error;
-  const settings = data || {
-    bonus_amount: 100,
-    min_withdrawal: 500,
-    active: true,
-  };
-  return formatResponse(normalizeItem(settings));
-};
+export const getReferralSettings = () => callAdminRpc('getReferralSettings');
 
-export const updateReferralSettings = async (updates: any) => {
-  const { data: existing } = await supabase.from('referral_settings').select('id').maybeSingle();
-  let result;
-  if (existing?.id) {
-    const { data, error } = await supabase.from('referral_settings').update(updates).eq('id', existing.id).select().single();
-    if (error) throw error;
-    result = data;
-  } else {
-    const { data, error } = await supabase.from('referral_settings').insert(updates).select().single();
-    if (error) throw error;
-    result = data;
-  }
-  return formatResponse(normalizeItem(result));
-};
+export const updateReferralSettings = (updates: any) => callAdminRpc('updateReferralSettings', updates);
 
-export const getReferralStats = async () => {
-  const { count, error } = await supabase.from('users').select('id', { count: 'exact' }).not('referred_by', 'is', null);
-  if (error) throw error;
-  return formatResponse({
-    totalReferrals: count ?? 0,
-    totalBonusPaid: (count ?? 0) * 100,
-    activeReferrals: count ?? 0,
-  });
-};
+export const getReferralStats = () => callAdminRpc('getReferralStats');
 
-export const getReferrals = async () => {
-  const { data, error } = await supabase.from('users').select(`
-    id, first_name, last_name, email, referral_code, referred_by, created_at
-  `).not('referred_by', 'is', null).order('created_at', { ascending: false });
-  if (error) throw error;
-  return formatResponse(normalizeList(data || []));
-};
+export const getReferrals = () => callAdminRpc('getReferrals');
 
 // ===================== ADMIN USERS & ROLES =====================
-export const getAdmins = async () => {
-  const { data, error } = await supabase.from('admin_users').select('*').order('created_at', { ascending: false });
-  if (error) throw error;
-  return formatResponse(normalizeList(data || []));
-};
+export const getAdmins = () => callAdminRpc('getAdmins');
 
 export const getAllAdmins = getAdmins;
 
-export const createAdminUser = async (adminData: any) => {
-  const payload = {
-    email: adminData.email,
-    password_hash: adminData.password || 'default_hashed_pass',
-    first_name: adminData.first_name,
-    last_name: adminData.last_name,
-    role: adminData.role || 'admin',
-    status: 'active',
-  };
-  const { data, error } = await supabase.from('admin_users').insert(payload).select().single();
-  if (error) throw error;
-  return formatResponse(normalizeItem(data));
-};
+export const createAdminUser = (adminData: any) => callAdminRpc('createAdminUser', adminData);
 
 export const createAdmin = createAdminUser;
 
-export const getRoles = async () => {
-  return formatResponse([
-    { _id: '1', id: '1', name: 'Super Admin', permissions: ['all'] },
-    { _id: '2', id: '2', name: 'Support Admin', permissions: ['view', 'support'] },
-    { _id: '3', id: '3', name: 'Finance Admin', permissions: ['view', 'wallet_credit'] },
-  ]);
-};
+export const getRoles = () => callAdminRpc('getRoles');
 
 export const updateAdminProfile = async (data: { first_name?: string; last_name?: string; email?: string }) => {
   const { data: user } = await supabase.auth.getUser();
@@ -828,65 +330,10 @@ export const changeAdminPassword = async (data: { currentPassword?: string; newP
 };
 
 // ===================== SETTINGS & SUPPORT =====================
-export const getSystemSettings = async () => {
-  const { data, error } = await supabase.from('system_settings').select('*').eq('type', 'global_config').maybeSingle();
-  if (error) throw error;
-  const config = data?.config || {
-    payment_gateway: 'vtstack',
-    notification_email: 'admin@ibdata.com.ng',
-    email_config: {
-      smtp_host: 'smtp.mailtrap.io',
-      smtp_port: 2525,
-      smtp_user: '',
-      smtp_pass: '',
-      smtp_secure: false,
-      sender_name: 'IBData Support',
-    },
-  };
-  return formatResponse(config);
-};
+export const getSystemSettings = () => callAdminRpc('getSystemSettings');
 
-export const updateSystemSettings = async (config: any) => {
-  const { data: existing } = await supabase.from('system_settings').select('id').eq('type', 'global_config').maybeSingle();
-  let result;
-  if (existing?.id) {
-    const { data, error } = await supabase.from('system_settings').update({ config }).eq('id', existing.id).select().single();
-    if (error) throw error;
-    result = data;
-  } else {
-    const { data, error } = await supabase.from('system_settings').insert({ type: 'global_config', config }).select().single();
-    if (error) throw error;
-    result = data;
-  }
-  return formatResponse(result?.config || config);
-};
+export const updateSystemSettings = (config: any) => callAdminRpc('updateSystemSettings', config);
 
-export const getSupportContent = async () => {
-  const { data, error } = await supabase.from('support_content').select('*').maybeSingle();
-  if (error) throw error;
-  const content = data?.content || {
-    email: 'support@ibdata.com.ng',
-    phoneNumber: '+2348000000000',
-    whatsappNumber: '+2348000000000',
-    facebookUrl: '',
-    twitterUrl: '',
-    instagramUrl: '',
-    websiteUrl: 'https://ibdata.com.ng',
-  };
-  return formatResponse(content);
-};
+export const getSupportContent = () => callAdminRpc('getSupportContent');
 
-export const updateSupportContent = async (content: any) => {
-  const { data: existing } = await supabase.from('support_content').select('id').maybeSingle();
-  let result;
-  if (existing?.id) {
-    const { data, error } = await supabase.from('support_content').update({ content }).eq('id', existing.id).select().single();
-    if (error) throw error;
-    result = data;
-  } else {
-    const { data, error } = await supabase.from('support_content').insert({ content }).select().single();
-    if (error) throw error;
-    result = data;
-  }
-  return formatResponse(result?.content || content);
-};
+export const updateSupportContent = (content: any) => callAdminRpc('updateSupportContent', content);

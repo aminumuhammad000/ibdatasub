@@ -79,7 +79,7 @@ export default function Notifications() {
         queryFn: () => adminApi.getBroadcasts().then((res: any) => res.data?.data || res.data || res)
     });
 
-    const broadcasts = broadcastsData?.data || [];
+    const broadcasts = Array.isArray(broadcastsData) ? broadcastsData : (broadcastsData?.data || []);
 
     // Delete mutation
     const deleteMutation = useMutation({

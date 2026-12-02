@@ -46,7 +46,7 @@ const PricingPlans: React.FC = () => {
 
   const { data, status, isLoading } = useQuery({
     queryKey: ['pricing-plans', page, providerId, type],
-    queryFn: () => getPricingPlans(params).then((res: any) => res.data?.data),
+    queryFn: () => getPricingPlans(params).then((res: any) => res.data),
   });
 
   const plans = data?.plans || [];

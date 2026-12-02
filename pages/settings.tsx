@@ -74,8 +74,8 @@ const Settings = () => {
   const fetchContent = async () => {
     try {
       const response = await adminApi.getSupportContent();
-      if (response.data.success) {
-        setSupportData(response.data.data);
+      if (response.data.success || response.success) {
+        setSupportData(response.data?.data || response.data);
       }
     } catch (error) {
       console.error("Failed to fetch support content", error);
@@ -85,14 +85,15 @@ const Settings = () => {
   const fetchSystemSettings = async () => {
     try {
       const response = await adminApi.getSystemSettings();
-      if (response.data.success) {
+      if (response.data.success || response.success) {
+        const cfg = response.data?.data || response.data || {};
         // Merge with default structure to ensure all fields exist
         setSystemSettings((prev) => ({
           ...prev,
-          ...response.data.data,
+          ...cfg,
           email_config: {
             ...prev.email_config,
-            ...(response.data.data.email_config || {}),
+            ...(cfg.email_config || {}),
           },
         }));
       }

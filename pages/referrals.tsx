@@ -13,12 +13,12 @@ const Referrals: React.FC = () => {
 
     const { data: statsData } = useQuery({
         queryKey: ['referralStats'],
-        queryFn: () => getReferralStats().then((res: any) => res.data.data),
+        queryFn: () => getReferralStats().then((res: any) => res.data?.data || res.data),
     });
 
     const { data: settingsData, isLoading: settingsLoading } = useQuery({
         queryKey: ['referralSettings'],
-        queryFn: () => getReferralSettings().then((res: any) => res.data.data),
+        queryFn: () => getReferralSettings().then((res: any) => res.data?.data || res.data),
     });
 
     const updateMutation = useMutation({
