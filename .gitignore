@@ -48,6 +48,11 @@ backend/logs/
 out/
 /data/
 
+# OpenNext / Cloudflare Workers
+.open-next/
+.wrangler/
+.dev.vars
+
 # Backup credentials
 backup/.env
 

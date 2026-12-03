@@ -44,7 +44,11 @@ async function callAdminRpc<K extends keyof AdminService>(
     body: JSON.stringify({ action, args }),
   });
 
-  const json = await resp.json().catch(() => ({}));
+  const json = (await resp.json().catch(() => ({}))) as {
+    success?: boolean;
+    message?: string;
+    result?: any;
+  };
   if (!resp.ok || !json?.success) {
     throw new Error(json?.message || `Admin request failed (${resp.status})`);
   }
@@ -119,7 +123,10 @@ export const login = async (data: { email: string; password: string }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
       });
-      const json = await resp.json();
+      const json = (await resp.json()) as {
+        success?: boolean;
+        data?: { admin?: any; token?: string };
+      };
       if (resp.ok && json?.success && json?.data?.admin) {
         const adminRec = json.data.admin;
         const syntheticUser = {

@@ -1,0 +1,69 @@
+diff --git a/node_modules/expo-constants/scripts/get-app-config-android.gradle b/node_modules/expo-constants/scripts/get-app-config-android.gradle
+index 7911284..deae6c1 100644
+--- a/node_modules/expo-constants/scripts/get-app-config-android.gradle
++++ b/node_modules/expo-constants/scripts/get-app-config-android.gradle
+@@ -16,11 +16,11 @@ afterEvaluate {
+   def customProjectRoot = expoGradleExtension?.projectRoot
+   def projectRoot = file("${customProjectRoot ?: rootProject.projectDir}")
+ 
+-  project.android.libraryVariants.all { variant ->
+-    def assetsDir = file("$buildDir/generated/assets/expo-constants/${variant.name}")
+-    def configMode = variant.buildType.name == "debug" || variant.buildType.name == "debugOptimized" ? "development" : "production"
++  def configureVariant = { String variantName, boolean isDebug ->
++    def assetsDir = file("$buildDir/generated/assets/expo-constants/${variantName}")
++    def configMode = isDebug ? "development" : "production"
+ 
+-    def createConfigTask = tasks.register("create${variant.name.capitalize()}ExpoConfig", Exec) {
++    def createConfigTask = tasks.register("create${variantName.capitalize()}ExpoConfig", Exec) {
+       description = 'expo-constants: Create app.config.'
+ 
+       doFirst {
+@@ -46,10 +46,22 @@ afterEvaluate {
+     }
+ 
+     // Generate app.config at preBuild
+-    variant.preBuildProvider.configure { it.dependsOn(createConfigTask) }
++    tasks.matching { it.name == "pre${variantName.capitalize()}Build" || it.name == "preBuild" }.configureEach {
++      it.dependsOn(createConfigTask)
++    }
+ 
+     // Add generated assetsDir into assets.srcDirs
+-    project.android.sourceSets.maybeCreate(variant.name).assets.srcDirs += assetsDir
++    project.android.sourceSets.maybeCreate(variantName).assets.srcDirs += assetsDir
++  }
++
++  if (project.android.hasProperty('libraryVariants')) {
++    project.android.libraryVariants.all { variant ->
++      configureVariant(variant.name, variant.buildType.name == "debug" || variant.buildType.name == "debugOptimized")
++    }
++  } else {
++    project.android.buildTypes.all { buildType ->
++      configureVariant(buildType.name, buildType.name == "debug" || buildType.name == "debugOptimized")
++    }
+   }
+ 
+   def fingerprintAssetsDir = file("$buildDir/generated/assets/expo-constants-fingerprint")
+@@ -75,11 +87,18 @@ afterEvaluate {
+     }
+   }
+ 
+-  project.android.libraryVariants.all { variant ->
+-    if (!variant.buildType.debuggable) {
+-      return
++  if (project.android.hasProperty('libraryVariants')) {
++    project.android.libraryVariants.all { variant ->
++      if (!variant.buildType.debuggable) {
++        return
++      }
++      variant.preBuildProvider.configure { it.dependsOn(createFingerprintTask) }
++      project.android.sourceSets.maybeCreate(variant.buildType.name).assets.srcDirs += fingerprintAssetsDir
++    }
++  } else {
++    tasks.matching { it.name == "preDebugBuild" }.configureEach {
++      it.dependsOn(createFingerprintTask)
+     }
+-    variant.preBuildProvider.configure { it.dependsOn(createFingerprintTask) }
+-    project.android.sourceSets.maybeCreate(variant.buildType.name).assets.srcDirs += fingerprintAssetsDir
++    project.android.sourceSets.maybeCreate("debug").assets.srcDirs += fingerprintAssetsDir
+   }
+ }
